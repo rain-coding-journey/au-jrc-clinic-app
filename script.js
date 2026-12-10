@@ -279,6 +279,7 @@ document.getElementById("inventory-form").addEventListener("submit", (e) => {
 
   if (existing) {
     existing.quantity += qty;
+    showToast(`Increased ${existing.name} stock by ${qty} ${existing.unit}.`);
   } else {
     inventory.push({
       id: "MED-" + Date.now(),
@@ -288,12 +289,49 @@ document.getElementById("inventory-form").addEventListener("submit", (e) => {
       unit,
       expiry
     });
+    showToast(`${name} added to pharmacy inventory.`);
   }
 
   saveData();
   e.target.reset();
   refreshDashboard();
-  showToast("Pharmacy inventory updated.");
+});
+
+document.getElementById("btn-clear-past-records").addEventListener("click", () => {
+  const today = new Date().toLocaleDateString("en-CA");
+  const pastCount = visitRecords.filter((r) => r.dateStr < today).length;
+
+  if (pastCount === 0) {
+    showToast("No past visit records before today to clear.");
+    return;
+  }
+
+  if (confirm(`Delete ${pastCount} past consultation record(s) from before today?`)) {
+    visitRecords = visitRecords.filter((r) => r.dateStr >= today);
+    saveData();
+    refreshDashboard();
+    showToast(`Cleared ${pastCount} past record(s).`);
+  }
+});
+
+document.getElementById("btn-clear-past-appointments").addEventListener("click", () => {
+  const pastCount = appointments.filter(
+    (a) => a.status === "Completed" || a.status === "Cancelled"
+  ).length;
+
+  if (pastCount === 0) {
+    showToast("No completed or cancelled appointments to clear.");
+    return;
+  }
+
+  if (confirm(`Delete ${pastCount} completed/cancelled appointment(s)?`)) {
+    appointments = appointments.filter(
+      (a) => a.status !== "Completed" && a.status !== "Cancelled"
+    );
+    saveData();
+    refreshDashboard();
+    showToast(`Cleared ${pastCount} past appointment(s).`);
+  }
 });
 
 function refreshDashboard() {
@@ -344,7 +382,7 @@ function renderRecordsTable() {
         <td>
           <div class="action-group">
             <button class="btn btn-outline btn-sm" onclick="openSlip('${r.id}')">Slip</button>
-            <button class="btn btn-outline btn-sm" onclick="deleteRecord('${r.id}')">Delete</button>
+            <button class="btn btn-outline btn-danger-outline btn-sm" onclick="deleteRecord('${r.id}')">Delete</button>
           </div>
         </td>
       </tr>
@@ -387,6 +425,7 @@ function renderAppointmentsTable() {
                    <button class="btn btn-outline btn-sm" onclick="updateAppointmentStatus('${a.id}', 'Cancelled')">Cancel</button>`
                 : ""
             }
+            <button class="btn btn-outline btn-danger-outline btn-sm" onclick="deleteAppointment('${a.id}')">Delete</button>
           </div>
         </td>
       </tr>
@@ -415,13 +454,16 @@ function renderInventoryTable() {
         <tr>
           <td><strong>${escapeHTML(m.name)}</strong></td>
           <td>${escapeHTML(m.category)}</td>
-          <td>${m.quantity} ${escapeHTML(m.unit)}</td>
+          <td><strong>${m.quantity}</strong> ${escapeHTML(m.unit)}</td>
           <td>${escapeHTML(m.expiry)}</td>
           <td><span class="badge ${isLow ? "badge-low" : "badge-ok"}">${isLow ? "Low Stock" : "In Stock"}</span></td>
           <td>
             <div class="action-group">
-              <button class="btn btn-outline btn-sm" onclick="adjustStock('${m.id}', 10)">+10</button>
-              <button class="btn btn-outline btn-sm" onclick="deleteMedicine('${m.id}')">Remove</button>
+              <button class="btn btn-outline btn-sm" onclick="adjustStock('${m.id}', -1)" title="Reduce by 1">-1</button>
+              <button class="btn btn-outline btn-sm" onclick="adjustStock('${m.id}', 1)" title="Increase by 1">+1</button>
+              <button class="btn btn-outline btn-sm" onclick="adjustStock('${m.id}', 10)" title="Increase by 10">+10</button>
+              <button class="btn btn-outline btn-sm" onclick="openAdjustModal('${m.id}')">Adjust</button>
+              <button class="btn btn-outline btn-danger-outline btn-sm" onclick="deleteMedicine('${m.id}')">Remove</button>
             </div>
           </td>
         </tr>
@@ -440,6 +482,13 @@ window.updateAppointmentStatus = function (id, newStatus) {
   }
 };
 
+window.deleteAppointment = function (id) {
+  appointments = appointments.filter((a) => a.id !== id);
+  saveData();
+  refreshDashboard();
+  showToast("Appointment deleted.");
+};
+
 window.admitAppointment = function (id) {
   const apt = appointments.find((a) => a.id === id);
   if (!apt) return;
@@ -453,15 +502,45 @@ window.admitAppointment = function (id) {
   openModal("intake-modal");
 };
 
-window.adjustStock = function (id, amount) {
+window.adjustStock = function (id, delta) {
   const med = inventory.find((m) => m.id === id);
-  if (med) {
-    med.quantity += amount;
-    saveData();
-    refreshDashboard();
-    showToast(`Added ${amount} ${med.unit} to ${med.name}.`);
+  if (!med) return;
+
+  const updatedQty = med.quantity + delta;
+  if (updatedQty < 0) {
+    showToast("Stock cannot go below 0.");
+    return;
   }
+
+  med.quantity = updatedQty;
+  saveData();
+  refreshDashboard();
+  const actionWord = delta > 0 ? "Increased" : "Reduced";
+  showToast(`${actionWord} ${med.name} by ${Math.abs(delta)} ${med.unit}.`);
 };
+
+window.openAdjustModal = function (id) {
+  const med = inventory.find((m) => m.id === id);
+  if (!med) return;
+  document.getElementById("adjust-stock-form").reset();
+  document.getElementById("adjust-med-id").value = med.id;
+  document.getElementById("adjust-med-label").textContent =
+    `${med.name} — Current Stock: ${med.quantity} ${med.unit}`;
+  openModal("adjust-stock-modal");
+};
+
+document.getElementById("adjust-stock-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const id = document.getElementById("adjust-med-id").value;
+  const action = document.getElementById("adjust-action").value;
+  const amount = parseInt(document.getElementById("adjust-amount").value, 10);
+
+  if (!amount || amount <= 0) return;
+
+  const delta = action === "add" ? amount : -amount;
+  adjustStock(id, delta);
+  closeModal("adjust-stock-modal");
+});
 
 window.deleteMedicine = function (id) {
   inventory = inventory.filter((m) => m.id !== id);
